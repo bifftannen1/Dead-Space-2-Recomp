@@ -46,7 +46,7 @@
 #endif
 
 REXCVAR_DEFINE_STRING(ds2_iso, "", "DS2",
-                      "Disc 1 ISO mounted as game:/d:. Empty: the first *.iso next to the "
+                      "Boot disc ISO or extracted disc folder. Empty: the first *.iso next to the "
                       "executable or in game_data_root; with none, game_data_root is used as an "
                       "extracted disc folder.");
 
@@ -104,24 +104,24 @@ class Ds2App : public rex::ReXApp {
   // Runs after Runtime::Setup (VFS exists) and before LoadXexImage.
   void OnLoadXexImage(std::string& xex_image) override {
     ds2::provenance::Dump(p4_cache_seeded_);
-    auto iso = FindIso();
-    if (iso.empty()) {
+    auto disc_path = FindDisc();
+    if (disc_path.empty()) {
       REXLOG_INFO("ds2: no disc image; using game_data_root {} as the disc",
                   game_data_root().string());
       return;
     }
 #if defined(DS2_TARGET_TU2)
     try {
-      ds2::disc_swap::Prepare(*runtime(), iso, game_data_root());
+      ds2::disc_swap::Prepare(*runtime(), disc_path, game_data_root());
     } catch (const std::exception& error) {
       Fail(error.what());
     }
 #else
     auto* vfs = runtime()->file_system();
     constexpr const char* kCdrom = "\\Device\\Cdrom0";
-    auto disc = std::make_unique<rex::filesystem::DiscImageDevice>(kCdrom, iso);
+    auto disc = std::make_unique<rex::filesystem::DiscImageDevice>(kCdrom, disc_path);
     if (!disc->Initialize() || !vfs->RegisterDevice(std::move(disc))) {
-      Fail("Failed to mount disc image: " + iso.string());
+      Fail("Failed to mount disc image: " + disc_path.string());
     }
     // Same VFS as the probe: only the disc. SetupVfs mounted game_data_root (the staged XEX
     // folder) at Partition1 and a NullDevice at Harddisk0; the probe ran with neither.
@@ -139,7 +139,7 @@ class Ds2App : public rex::ReXApp {
       Fail("game\\default.xexp found: this build is the unpatched (base) recomp and cannot run a title "
            "update. Remove default.xexp, or build the TU2 target (docs/BUILDING.md).");
     }
-    REXLOG_INFO("ds2: mounted {} at {} (game:, d:); loading {}", iso.string(), kCdrom, xex_image);
+    REXLOG_INFO("ds2: mounted {} at {} (game:, d:); loading {}", disc_path.string(), kCdrom, xex_image);
 #endif
   }
 
@@ -164,13 +164,17 @@ class Ds2App : public rex::ReXApp {
     std::_Exit(1);
   }
 
-  std::filesystem::path FindIso() const {
+  std::filesystem::path FindDisc() const {
     std::string flag = REXCVAR_GET(ds2_iso);
     if (!flag.empty()) {
       std::filesystem::path p = flag;
       std::error_code ec;
-      if (!std::filesystem::is_regular_file(p, ec)) Fail("--ds2_iso does not exist: " + flag);
-      return p;
+      const auto status = std::filesystem::status(p, ec);
+#if defined(DS2_TARGET_TU2)
+      if (std::filesystem::is_directory(status)) return p;
+#endif
+      if (std::filesystem::is_regular_file(status)) return p;
+      Fail("--ds2_iso must point to a disc image or extracted disc folder: " + flag);
     }
     for (const auto& dir : {rex::filesystem::GetExecutableFolder(), game_data_root()}) {
       std::error_code ec;

@@ -19,8 +19,8 @@
 #include <stdexcept>
 using rex::X_STATUS; // SDK status macros use this unqualified typedef.
 
-REXCVAR_DEFINE_STRING(ds2_disc1_iso, "", "DS2", "Verified Disc 1 ISO available for automatic swaps.");
-REXCVAR_DEFINE_STRING(ds2_disc2_iso, "", "DS2", "Optional verified Disc 2 ISO available for automatic swaps.");
+REXCVAR_DEFINE_STRING(ds2_disc1_iso, "", "DS2", "Disc 1 ISO or extracted folder for automatic swaps.");
+REXCVAR_DEFINE_STRING(ds2_disc2_iso, "", "DS2", "Optional Disc 2 ISO or extracted folder for automatic swaps.");
 
 namespace ds2::disc_swap {
 namespace {
@@ -73,13 +73,18 @@ unsigned Identify(Device& device) {
 }
 
 unsigned Mount(const std::filesystem::path& path, unsigned expected = 0) {
+  const bool extracted = std::filesystem::is_directory(path);
+  auto create_device = [&](std::string_view mount) -> std::unique_ptr<Device> {
+    if (extracted) return std::make_unique<HostPathDevice>(mount, path, true);
+    return std::make_unique<DiscImageDevice>(mount, path);
+  };
   // Identify before registration, so a rejected input cannot alter aliases.
-  auto disc = std::make_unique<DiscImageDevice>("\\Device\\Ds2Inspect", path);
-  if (!disc->Initialize()) throw std::runtime_error("Cannot open disc ISO: " + path.string());
+  auto disc = create_device("\\Device\\Ds2Inspect");
+  if (!disc->Initialize()) throw std::runtime_error("Cannot open disc: " + path.string());
   const auto number = Identify(*disc);
-  if (expected && number != expected) throw std::runtime_error("Configured disc number does not match ISO");
+  if (expected && number != expected) throw std::runtime_error("Configured disc number does not match disc header");
   if (roots[number - 1]) return number;
-  disc = std::make_unique<DiscImageDevice>(kDevices[number - 1], path);
+  disc = create_device(kDevices[number - 1]);
   if (!disc->Initialize()) throw std::runtime_error("Cannot initialize disc mount");
   auto* root = disc->ResolvePath("");
   if (!root || !fs->RegisterDevice(std::move(disc))) throw std::runtime_error("Cannot register disc mount");
@@ -117,12 +122,12 @@ bool Select(unsigned number) {
 }
 } // namespace
 
-void Prepare(rex::Runtime& runtime, const std::filesystem::path& boot_iso,
+void Prepare(rex::Runtime& runtime, const std::filesystem::path& boot_disc,
              const std::filesystem::path& update_directory) {
   if (!std::filesystem::is_regular_file(update_directory / "default.xexp"))
     throw std::runtime_error("TU2 requires default.xexp next to default.xex");
   fs = runtime.file_system();
-  const auto boot = Mount(boot_iso);
+  const auto boot = Mount(boot_disc);
   const std::array<std::string, 2> paths{REXCVAR_GET(ds2_disc1_iso), REXCVAR_GET(ds2_disc2_iso)};
   for (unsigned i = 0; i < paths.size(); ++i) if (!paths[i].empty()) Mount(paths[i], i + 1);
   auto update = std::make_unique<HostPathDevice>(kUpdate, update_directory, true);
